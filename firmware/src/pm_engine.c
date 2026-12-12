@@ -8,11 +8,11 @@
 #define PM_AGE_MAX 0x40000000u
 static uint32_t pm_step_len(const pm_t *pm, uint32_t step);
 
-/* SPEED: 72 .. 136 BPM around 104. BUSY: the pattern's level 1 .. 7. BOUNCE: straight .. a 2 : 1 shuffle.
+/* SPEED: 40 .. 220 BPM around 104. BUSY: the pattern's level 1 .. 7. BOUNCE: straight .. a 2 : 1 shuffle.
  * SQUISH, SOUND, TONE, WOBBLE, SPACE, LENGTH: the sounds' (pm_out.c, pm_drum_synth.c, pm_sound.c); WORLD the
  * screen's (pm_ui.c); kept here so HOME and the UI have one place. SOUND's and WORLD's def are stand-ins: their
  * HOME is the pet's own (pm_knob_def), and they wrap round */
-const pm_knob_t PM_KNOB[PM_NKNOB] = {{-8, 8, 0, 0}, {0, 6, 2, 0}, {0, 8, 0, 0}, {-8, 8, 0, 0}, {0, PM_NPRESET - 1, 4, 1},
+const pm_knob_t PM_KNOB[PM_NKNOB] = {{40 - PM_BASE_BPM, 220 - PM_BASE_BPM, 0, 0}, {0, 6, 2, 0}, {0, 8, 0, 0}, {-8, 8, 0, 0}, {0, PM_NPRESET - 1, 4, 1},
                                      {-8, 8, 0, 0}, {0, 8, 0, 0}, {-8, 8, 0, 0}, {-8, 8, 0, 0}, {0, PM_NWORLD - 1, 0, 1}};
 int32_t pm_knob_def(uint32_t id, uint32_t pet)
 {
@@ -289,7 +289,7 @@ static void pm_tune_next(pm_t *pm, uint32_t key)   /* the tune's next note (the 
     pm_song_off(pm);
     pm->song_note = (uint8_t)(n->note + (key >= 14u ? 12u : 0u));
     pm->song_root = n->root;
-    pm->song_left = (uint32_t)n->len * PM_STEP_UNITS / pm_bpm(pm);
+    pm->song_left = (uint32_t)n->len * PM_STEP_UNITS;
     pm_note_on(pm, pm->song_note, 96);
     if (++pm->tune_pos >= t->n)
         pm->tune_pos = 0;
@@ -332,6 +332,98 @@ static void pm_release_keys(pm_t *pm)                 /* every key's note off, e
     pm->multi_age = 0;
 }
 
+/* A lane is one white-key pitch or a physical drum key. Duplicate pitches
+ * collapse. Keep the worst-case mix bounded, including a dense overdub. */
+static void jam_release(pm_t *pm)
+{
+    while (pm->nplaying) pm_note_off(pm, pm->playing[--pm->nplaying]);
+}
+static void jam_copy(uint32_t dst[2][PM_NSTEP], uint32_t src[2][PM_NSTEP])
+{
+    for (unsigned m = 0; m < 2; m++)
+        for (unsigned i = 0; i < PM_NSTEP; i++) dst[m][i] = src[m][i];
+}
+static void jam_save(pm_t *pm)
+{
+    jam_copy(pm->undo, pm->grid);
+    pm->undo_ok = 1;
+}
+static void jam_reset_skip(pm_t *pm) { pm->skip[0] = pm->skip[1] = 0; }
+void jam_record(pm_t *pm, int on)
+{
+    if (on && !pm->recording) {
+        jam_save(pm);
+        pm_set_beat(pm, 1);
+    }
+    pm->recording = (uint8_t)(on != 0);
+}
+void jam_clear(pm_t *pm, unsigned mode)
+{
+    if (mode > 1 || pm->recording) return;
+    jam_save(pm);
+    if (mode == PM_SYNTH) jam_release(pm);
+    pm->skip[mode] = 0;
+    for (unsigned i = 0; i < PM_NSTEP; i++) pm->grid[mode][i] = 0;
+}
+void jam_undo(pm_t *pm)
+{
+    if (!pm->undo_ok || pm->recording) return;
+    jam_release(pm);
+    jam_reset_skip(pm);
+    for (unsigned m = 0; m < 2; m++)
+        for (unsigned i = 0; i < PM_NSTEP; i++) {
+            uint32_t tmp = pm->grid[m][i];
+            pm->grid[m][i] = pm->undo[m][i];
+            pm->undo[m][i] = tmp;
+        }
+}
+void jam_band(pm_t *pm, int enabled)
+{
+    pm->no_band = (uint8_t)!enabled;
+    if (!enabled && pm->bass_song) pm_bass_off(pm);
+}
+void jam_change(pm_t *pm, unsigned mode, unsigned step, unsigned lane)
+{
+    if (mode > 1 || step >= PM_NSTEP || lane >= (mode ? PM_NKEY : 16u)) return;
+    uint32_t mask = 1u << lane, *cell = &pm->grid[mode][step];
+    if (!(*cell & mask) && pm_count(*cell) >= 4u) return;
+    if (!pm->recording) jam_save(pm);
+    *cell ^= mask;
+}
+static void jam_capture(pm_t *pm, unsigned key)
+{
+    unsigned m = pm->mode, lane = m ? key : pm_white(key);
+    unsigned next = pm->pos * 2u >= pm_step_len(pm, pm->step);
+    unsigned step = (pm->step + next) % PM_NSTEP;
+    uint32_t mask = 1u << lane;
+    if (!(pm->grid[m][step] & mask)) jam_change(pm, m, step, lane);
+    /* The live press has already sounded. Do not double strike the next grid line. */
+    if (next) pm->skip[m] |= mask;
+}
+static void jam_play(pm_t *pm, uint32_t *fired, uint32_t *nh)
+{
+    uint32_t keys = pm->grid[0][pm->step] & ~pm->skip[0];
+    uint32_t drums = pm->grid[1][pm->step] & ~pm->skip[1];
+    jam_reset_skip(pm);
+    for (unsigned i = 0; keys && i < PM_NKEY; i++) {
+        uint32_t mask = 1u << pm_white(i);
+        if (!(keys & mask)) continue;
+        keys &= ~mask;
+        uint8_t note = (uint8_t)pm_key_note(pm, i);
+        pm->playing[pm->nplaying++] = note;
+        pm_note_on(pm, note, 96);
+    }
+    for (unsigned i = 0; drums && i < PM_NKEY; i++, drums >>= 1) {
+        if (!(drums & 1u)) continue;
+        int32_t semi;
+        unsigned lane = pm_key_lane(i, &semi);
+        if (*fired & (1u << lane)) continue;
+        *fired |= 1u << lane;
+        (*nh)++;
+        pm_hit(pm, lane, semi, 110, PM_SRC_BEAT);
+    }
+}
+
 void pm_key(pm_t *pm, uint32_t key, int down)
 {
     uint32_t bit;
@@ -352,6 +444,8 @@ void pm_key(pm_t *pm, uint32_t key, int down)
     if (pm->held & bit) {                             /* down twice (a lost release): as a new press */
         pm_key(pm, key, 0);
     }
+    if (pm->recording && (pm->mode == PM_DRUMS || pm->style == PM_ST_KEYS))
+        jam_capture(pm, key);
     pm->held |= bit;
     pm->age[key] = 0;
     pm->order[pm->norder++] = (uint8_t)key;
@@ -470,6 +564,9 @@ void pm_home(pm_t *pm)
 void pm_panic(pm_t *pm)
 {
     uint32_t n;
+    jam_release(pm);
+    pm->recording = 0;
+    jam_reset_skip(pm);
     pm_release_keys(pm);
     pm_bass_off(pm);
     pm_echo_forget(pm);
@@ -479,7 +576,7 @@ void pm_panic(pm_t *pm)
             pm_note_off(pm, n);
         }
 }
-uint32_t pm_bpm(const pm_t *pm) { return (uint32_t)(104 + 4 * pm->knob[PM_K_SPEED]); }
+uint32_t pm_bpm(const pm_t *pm) { return (uint32_t)(PM_BASE_BPM + pm->knob[PM_K_SPEED]); }
 uint32_t pm_notes_on(const pm_t *pm)
 {
     uint32_t n, c = 0;
@@ -498,12 +595,14 @@ static uint32_t pm_step_len(const pm_t *pm, uint32_t step)   /* BOUNCE: the even
 static void pm_step(pm_t *pm)                         /* step pm->step begins */
 {
     uint32_t s = pm->step, fired = 0, nh = 0, i, l;
+    jam_release(pm);
+    if (pm->beat) jam_play(pm, &fired, &nh);
     pm->n_step++;
     if (s % 4u == 0u)
         pm->busy = (uint8_t)pm->knob[PM_K_BUSY];      /* a BUSY change waits for the beat */
     if (pm->beat && s % 16u == 0u && pm->n_step > 1u)
         pm->bar++;                                    /* (the first step of the beat is bar 0) */
-    if (pm->beat && pm->mode == PM_SYNTH) {           /* the song's bass: the chord's root on beats 1 and 3, let go
+    if (pm->beat && !pm->no_band && pm->mode == PM_SYNTH) {           /* the song's bass: the chord's root on beats 1 and 3, let go
                                                        * two steps before the next (the bloom's bass makes way) */
         if (s % 8u == 0u) {
             if (pm->ph_bass)
@@ -537,7 +636,7 @@ static void pm_step(pm_t *pm)                         /* step pm->step begins */
             pm->ek_note[q] = 0;
         }
     }
-    if (pm->beat) {
+    if (pm->beat && !pm->no_band) {
         const pm_row_t *row = PM_PATTERN[pm->pet % PM_NPET];
         for (i = 0; i < PM_ROWS; i++) {
             char c = row[i].steps[s];
@@ -630,6 +729,9 @@ void pm_set_beat(pm_t *pm, int on)
     on = on != 0;
     if (on == pm->beat)
         return;
+    jam_release(pm);
+    jam_reset_skip(pm);
+    if (!on) pm->recording = 0;
     pm->beat = (uint8_t)on;
     if (on) {                                         /* the groove from its first step, at once */
         pm->pos = 0;
@@ -644,14 +746,19 @@ void pm_set_beat(pm_t *pm, int on)
 void pm_tick(pm_t *pm, uint32_t n)
 {
     uint32_t k, len;
+    uint32_t elapsed = n * pm_bpm(pm);
     pm->t_samples += n;
     if (pm->song_note) {
-        if (pm->song_left <= n) {
+        if (pm->song_left <= elapsed) {
+            /* Carry the partial block into the next note, like the drum clock. */
+            uint32_t over = elapsed - pm->song_left;
             pm_song_off(pm);
-            if (pm->style == PM_ST_TUNE && pm->mode == PM_SYNTH && pm->norder)   /* a key held: the tune plays on, at SPEED */
+            if (pm->style == PM_ST_TUNE && pm->mode == PM_SYNTH && pm->norder) { /* a key held: the tune plays on, at SPEED */
                 pm_tune_next(pm, pm->order[pm->norder - 1u]);
+                pm->song_left -= over; /* one audio block is shorter than the shortest note */
+            }
         } else
-            pm->song_left -= n;
+            pm->song_left -= elapsed;
     }
     for (k = 0; k < PM_NKEY; k++)
         if (((pm->held >> k) & 1u) && pm->age[k] < PM_AGE_MAX)
@@ -671,7 +778,7 @@ void pm_tick(pm_t *pm, uint32_t n)
         }
     if (pm->ph_bass && !pm->bass_song && pm->norder < 2u)   /* the keys went: the bloom's bass with them */
         pm_bass_off(pm);
-    pm->pos += n * pm_bpm(pm);
+    pm->pos += elapsed;
     while (pm->pos >= (len = pm_step_len(pm, pm->step))) {
         pm->pos -= len;
         pm->step = (uint8_t)((pm->step + 1u) % PM_NSTEP);

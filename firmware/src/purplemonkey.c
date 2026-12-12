@@ -93,6 +93,7 @@
 #include "mod.c"
 #include "voice.c"
 #include "slicer.c"
+#define PM_JAM_CHAIN 1
 #define mix_block fx_mix_block   /* fx.c's mix; audio.c gets PurpleMonkey's (below) */
 #include "fx.c"
 #undef mix_block

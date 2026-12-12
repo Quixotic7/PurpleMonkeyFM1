@@ -420,9 +420,9 @@ static void test_knobs(void)
         CHECK(PM_KNOB[i].wrap ? pm.knob[i] >= PM_KNOB[i].min && pm.knob[i] <= PM_KNOB[i].max : pm.knob[i] == PM_KNOB[i].min, "knob %u: %d below its range", i, pm.knob[i]);
         CHECK(PM_KNOB[i].def >= PM_KNOB[i].min && PM_KNOB[i].def <= PM_KNOB[i].max, "knob %u: default outside", i);
     }
-    CHECK(pm_bpm(&pm) == 72u, "the slowest tempo is %u", pm_bpm(&pm));
-    pm_set_knob(&pm, PM_K_SPEED, 100);
-    CHECK(pm_bpm(&pm) == 136u, "the fastest tempo is %u", pm_bpm(&pm));
+    CHECK(pm_bpm(&pm) == 40u, "the slowest tempo is %u", pm_bpm(&pm));
+    pm_set_knob(&pm, PM_K_SPEED, 1000);
+    CHECK(pm_bpm(&pm) == 220u, "the fastest tempo is %u", pm_bpm(&pm));
     pm_set_knob(&pm, PM_K_BOUNCE, 100);          /* full BOUNCE: a pair of steps is still two sixteenths, 2 : 1 */
     CHECK(pm_step_len(&pm, 0) + pm_step_len(&pm, 1) == 2u * PM_STEP_UNITS, "BOUNCE changes the beat's length");
     CHECK(pm_step_len(&pm, 1) * 2u >= pm_step_len(&pm, 0) - 8u, "BOUNCE is past a 2 : 1 shuffle");
@@ -435,7 +435,7 @@ static void test_knobs(void)
         s0 = pm.n_step;
         step_hits_max = 0;
         run_ms(4000);
-        CHECK(pm.n_step - s0 >= 35u && pm.n_step - s0 <= 37u, "%u steps in 4 s at 136 BPM", pm.n_step - s0);
+        CHECK(pm.n_step - s0 >= 57u && pm.n_step - s0 <= 59u, "%u steps in 4 s at 220 BPM", pm.n_step - s0);
         CHECK(step_hits_max <= PM_STEP_HITS, "%u hits in a step at the knobs' ends", step_hits_max);
         for (k = 0; k < PM_NKEY; k++)
             pm_key(&pm, k, 0);
@@ -539,7 +539,8 @@ static void test_mash(void)
     pm_set_beat(&pm, 0);
     {
         uint32_t a = n_hit;
-        run_ms(3000);
+        /* At 40 BPM the one-bar echo arrives six seconds after its key. */
+        run_ms(8000);
         CHECK(nsounding() == 0 && pm_notes_on(&pm) == 0, "%u notes stuck after random playing", nsounding());
         CHECK(n_hit == a, "%u hits with nothing held and the beat off", n_hit - a);
         CHECK(pm.held == 0 && pm.voiced == 0 && pm.norder == 0, "a key still held with every key up");
@@ -577,6 +578,34 @@ static void test_long(void)
     CHECK(nsounding() == 0, "a note stuck after a long hold");
 }
 
+static void test_tempo_sweep(void)
+{
+    reset();
+    pm_set_style(&pm, PM_ST_TUNE);
+    pm_set_beat(&pm, 1);
+    pm_key(&pm, 0, 1);
+    {
+        uint32_t j, total = 0, left = pm.song_left, next = pm.tune_pos;
+        const pm_tune_t *t = pm_tune(&pm);
+        for (j = 0; j < 300000; j++) {
+            uint32_t bpm = 40u + (j / 1600u) % 181u;
+            pm_set_knob(&pm, PM_K_SPEED, (int32_t)bpm - PM_BASE_BPM);
+            pm_tick(&pm, 32);
+            total += bpm * 32u;
+            if (left <= bpm * 32u) {
+                left += t->note[next].len * PM_STEP_UNITS;
+                next = (next + 1u) % t->n;
+            }
+            left -= bpm * 32u;
+            CHECK(pm_bpm(&pm) == bpm && pm.pos == total % PM_STEP_UNITS &&
+                  pm.step == total / PM_STEP_UNITS % PM_NSTEP && pm.song_left == left &&
+                  pm.tune_pos == next, "clock mismatch at block %u", j);
+        }
+        pm_key(&pm, 0, 0);
+        pm_panic(&pm);
+    }
+}
+
 int main(void)
 {
     test_synth_keys();
@@ -587,6 +616,7 @@ int main(void)
     test_drum_keys();
     test_beat();
     test_knobs();
+    test_tempo_sweep();
     test_transitions();
     test_mash();
     test_long();

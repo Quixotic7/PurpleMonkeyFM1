@@ -308,6 +308,34 @@ static void rev_clear(void)
 
 static int32_t part_buf[CTL];                            /* a part's block (mix_part); the fade of a model change */
 
+#ifdef PM_JAM_CHAIN
+/* Additional master sends, before the limiter. Existing patch SPACE stays independent.
+ * Drive feeds chorus, chorus feeds delay, both returns feed the room. */
+static uint8_t jam_target[5] = {0,0,0,0,1};
+static int32_t jam_gain[4], jam_room[CTL];
+static void jam_pre(int32_t *l, int32_t *r, int32_t *c, int32_t *d, int32_t *v, uint32_t n)
+{
+    for (unsigned k = 0; k < 4; k++) {
+        int32_t goal = jam_target[4] ? (int32_t)jam_target[k] * 256 : 0;
+        jam_gain[k] += clamp(goal - jam_gain[k], -1024, 1024);
+    }
+    if (!(jam_gain[0] | jam_gain[1] | jam_gain[2] | jam_gain[3])) return;
+    for (unsigned i = 0; i < n; i++) {
+        int32_t dry = (l[i] >> 1) + (r[i] >> 1);
+        int32_t x = clamp(dry, -32767, 32767);
+        if (jam_gain[0]) {
+            int32_t z = clamp(x * 3, -24000, 24000);
+            int32_t delta = mulq15(z - x, jam_gain[0]);
+            l[i] += delta; r[i] += delta;
+            x += delta;
+        }
+        c[i] += mulq15(x, jam_gain[1] >> 1);
+        d[i] += mulq15(x, jam_gain[2] >> 1);
+        v[i] += mulq15(x, jam_gain[3]);
+    }
+}
+#endif
+
 /* process the three buses for one block; sends in, wet stereo-equal out */
 static void fx_buses(const int32_t *cho_in, const int32_t *dly_in, const int32_t *rev_in, int32_t *wet,
                      uint32_t n)
@@ -345,12 +373,22 @@ static void fx_buses(const int32_t *cho_in, const int32_t *dly_in, const int32_t
             fx.dly_xf--;
         }
         fx.dly_lp += mulq15(x - fx.dly_lp, col);
+        int32_t tap = dly_in[i] >> 1;
+#ifdef PM_JAM_CHAIN
+        if (jam_gain[2]) tap += mulq15(y >> 1, jam_gain[2] >> 1);
+#endif
         dly_buf[fx.dly_w & (DLY_LEN - 1u)] =
-            (int16_t)clamp((dly_in[i] >> 1) + mulq15(fx.dly_lp, fb), -32768, 32767);
+            (int16_t)clamp(tap + mulq15(fx.dly_lp, fb), -32768, 32767);
         fx.dly_w++;
         y += mulq15(x << 1, dmix);
         wet[i] = y;
+#ifdef PM_JAM_CHAIN
+        if (jam_gain[3]) jam_room[i] = rev_in[i] + mulq15(clamp(y, -32767, 32767), jam_gain[3]);
+#endif
     }
+#ifdef PM_JAM_CHAIN
+    if (jam_gain[3]) rev_in = jam_room;
+#endif
     rt = song.g[G_RTYPE] == 1;
     if (rt != fx.rtype) {                               /* the model changed: the old one's block fades out, */
         int32_t *t = part_buf, g = 65536, d = 65536 / (int32_t)n;   /* its buffers are cleared, the new */
@@ -529,6 +567,9 @@ static void mix_block(int32_t *out, uint32_t n)
         mix_part(&trk[i], n);
     if (perf)
         perf_pre(mix_l, mix_r, send_d, send_r, n);
+#ifdef PM_JAM_CHAIN
+    jam_pre(mix_l, mix_r, send_c, send_d, send_r, n);
+#endif
     fx_buses(send_c, send_d, send_r, wet, n);
     if (perf) {
         perf_master(out, n);

@@ -9,8 +9,8 @@
  *
  * Controls (the printed names): FX = DRUMS, SEL = SYNTH, PLAY = BEAT, HOME = the familiar sound and groove;
  * SELECT = PET, PRESETS = SOUND, ALGORITHM = WORLD, KNOB 1..4 = SPEED, BUSY, BOUNCE, SQUISH in DRUMS and TONE,
- * WOBBLE, SPACE, LENGTH in SYNTH; ENV = KEYS, LFO = TUNE, EDIT = TALK (what the keys do in SYNTH). Every other button
- * does nothing here (OCT- + OCT+ held stays the platform's update entry, main.c). No menus, nothing to save.
+ * WOBBLE, SPACE, LENGTH in SYNTH; ENV = KEYS, LFO = TUNE, EDIT = TALK (what the keys do in SYNTH). Hold GLO for tempo (SELECT 1,
+ * KNOB 1 5), tap GLO for tap tempo, OCT +/- for BPM and SEQ for downbeat (OCT- + OCT+ held stays the platform's update entry, main.c). No menus, nothing to save.
  *
  * The screen: a night scene in the pet's colours with the pet in front, drawn from the music: its pose (HELLO at
  * rest, PLAY while something sounds, TOGETHER with three keys held or a phrase running), a hop on every hit, a
@@ -51,6 +51,14 @@ typedef struct {
 typedef struct pm_world pm_world_t;               /* (below: the worlds) */
 static struct {
     /* input */
+    uint32_t seq_at, save_at, msg_at;
+    uint8_t page, rec, seq_down, save_down, track[2], bar, band, chain[5];
+    uint8_t menu_step, menu_rec, menu_beat, menu_bar, menu_lane, menu_mode, menu_band;
+    uint16_t menu_mask, menu_full;
+    const char *msg;
+    uint32_t glo_at;
+    uint8_t glo_down, glo_used, tempo_view, view_bpm, view_dot;
+    uint16_t tempo_dirty[PM_NT];
     uint32_t keys, pend_down;                     /* the keys posted down; presses still to post */
     uint8_t mode, pet, beat;                      /* what was asked for (the engine follows within a block) */
     int8_t knob[PM_NKNOB];
@@ -865,7 +873,7 @@ static void pm_scene_paint(int32_t x0, int32_t y0, int32_t w, int32_t h, uint32_
                     pg_px(222 + x, 5 + y, PM_C_GREEN);
     }
     if (y0 + h > PM_DOTS_Y - 12) {                /* the foot: a knob's gauge, else the four beats */
-        if (pu.gauge_on) {
+        if (pu.gauge_on && pu.gauge_id != PM_K_SPEED) {
             const pm_knob_t *k = &PM_KNOB[pu.gauge_id];
             int32_t n = k->max - k->min, v = pu.knob[pu.gauge_id] - k->min, bx = 96, bw = 132;
             cv_text_on(10 - x0, PM_DOTS_Y - 9 - y0, &AF_M, pu.gauge_id == PM_K_SOUND ? PM_PRESET_NAME[pu.knob[PM_K_SOUND] % PM_NPRESET]
@@ -874,9 +882,17 @@ static void pm_scene_paint(int32_t x0, int32_t y0, int32_t w, int32_t h, uint32_
                 pg_disc(bx + i * bw / n, PM_DOTS_Y, i == v ? 6 : 2, 0, 8,
                         i <= v ? PM_C_NOTE[pu.gauge_id % 5u] : pm_mix(pu.hill_near, PM_C_CREAM, 90));
         } else {
+            int bpm = PM_BASE_BPM + pu.knob[PM_K_SPEED];
+            char label[] = "000 BPM";
+            label[0] = bpm >= 100 ? (char)('0' + bpm / 100) : ' ';
+            label[1] = (char)('0' + bpm / 10 % 10);
+            label[2] = (char)('0' + bpm % 10);
+            cv_text_on(6 - x0, PM_DOTS_Y - 9 - y0, &AF_M, label, PM_C_CREAM, pu.hill_near);
+            cv_rrect(83 - x0, PM_DOTS_Y - 10 - y0, 75, 19, 5, PM_C_CREAM, pu.hill_near);
+            cv_text_c(120 - x0, PM_DOTS_Y - 8 - y0, &AF_S, "HOLD GLO", PM_RGB(44, 22, 76), PM_C_CREAM);
             for (i = 0; i < 4; i++) {
                 int on = pu.s_beat && i == pu.s_beatdot;
-                pg_disc(66 + i * 36, PM_DOTS_Y, on ? 8 : 5, 0, 8,
+                pg_disc(171 + i * 18, PM_DOTS_Y, on ? 7 : 4, 0, 8,
                         on ? PM_C_DOT[i] : pm_mix(pu.hill_near, PM_C_DOT[i], pu.s_beat ? 120 : 60));
             }
         }
@@ -892,6 +908,31 @@ static void pm_scene_paint(int32_t x0, int32_t y0, int32_t w, int32_t h, uint32_
             pal[i] = pm_mix(PM_SPR_PAL[s->pal][i], pu.sky[PM_TITLE_Y + 30], pu.title_fade * 64);
         pg_sprite(s, 120 - s->w / 2, PM_TITLE_Y, pal);
     }
+    if (y0 < 32 && (pu.msg || pu.rec)) {
+        char rec[] = "REC   01 / 32";
+        rec[6] = (char)('0' + (pm_snap.step+1)/10);
+        rec[7] = (char)('0' + (pm_snap.step+1)%10);
+        uint16_t ink = PM_RGB(84,12,39);
+        cv_rrect(68-x0, 2-y0, 144, 23, 6, ink, pu.sky[10]);
+        cv_text_c(140-x0, 4-y0, &AF_M, pu.msg ? pu.msg : rec, PM_C_CREAM, ink);
+        if (pu.rec) cv_rect(76-x0, 23-y0, 4*(pm_snap.step+1), 2, PM_C_CREAM);
+    } else if (y0 < 32 && !pu.title_on && !pu.s_beat && pu.s_style == PM_ST_KEYS) {
+        cv_text_r(233-x0,6-y0,&AF_S,"HOLD SEQ    ARP FX",PM_C_CREAM,pu.sky[10]);
+    }
+}
+
+enum { JAM_MAIN, JAM_TEMPO, JAM_SEQ, JAM_FX };
+static const uint8_t jam_white[16] = {0,2,4,6,7,9,11,12,14,16,18,19,21,23,24,26};
+static void jam_refresh(void)
+{
+    for (unsigned i = 0; i < PM_NT; i++) pu.tempo_dirty[i] = (1u << PM_NT) - 1u;
+}
+static void jam_notice(const char *msg)
+{
+    pu.msg = msg;
+    pu.msg_at = fm1_ms;
+    pm_dirty(0,0,240,32);
+    jam_refresh();
 }
 
 /* ------------------------------------------------------------- the LEDs --- */
@@ -929,6 +970,20 @@ static void pm_leds(void)
     pm_led(pm_snap.mode == PM_DRUMS ? lit : dim, panel.btn[B_FX]);
     pm_led(pm_snap.mode == PM_SYNTH ? lit : dim, panel.btn[B_SCL]);
     pm_led(dim, panel.btn[B_HOME]);
+    pm_led(pu.glo_down ? lit : dim, panel.btn[B_GLO]);
+    pm_led(pu.page == JAM_SEQ ? lit : dim, panel.btn[B_SEQ]);
+    pm_led(pu.page == JAM_FX ? lit : dim, panel.btn[B_ARP]);
+    pm_led(pu.rec ? lit : dim, panel.btn[B_REC]);
+    if (pm_snap.undo_ok) pm_led(dim, panel.btn[B_SAVE]);
+    if (pu.page == JAM_SEQ) {
+        for (k = 0; k < 16; k++) {
+            unsigned s = pu.bar * 16u + k;
+            if ((pm_snap.grid[pu.mode][s] >> pu.track[pu.mode]) & 1u ||
+                (pm_snap.beat && pm_snap.step == s)) pm_led(lit, 14u + jam_white[k]);
+        }
+    }
+    pm_led(dim, panel.btn[B_OCTDN]);
+    pm_led(dim, panel.btn[B_OCTUP]);
     pm_led(pm_snap.style == PM_ST_KEYS ? lit : dim, panel.btn[B_ENV]);
     pm_led(pm_snap.style == PM_ST_TUNE ? lit : dim, panel.btn[B_LFO]);
     pm_led(pm_snap.style == PM_ST_TALK ? lit : dim, panel.btn[B_EDIT]);
@@ -958,6 +1013,27 @@ static void pm_knob_turn(uint32_t id, int32_t d)
         pu.knob[id] = (int8_t)v;
 }
 
+/* Average up to four quarter-note intervals. Unsigned subtraction handles ms wrap. */
+static void pm_tap(uint32_t now)
+{
+    static uint32_t times[5], count;
+    uint32_t i, span;
+    if (count) {
+        uint32_t gap = now - times[count - 1u];
+        if (gap < 250u) return;
+        if (gap > 1600u) count = 0;
+    }
+    if (count == 5u) {
+        for (i = 0; i < 4u; ++i) times[i] = times[i + 1u];
+        count--;
+    }
+    times[count++] = now;
+    span = now - times[0];
+    if (span)
+        pm_knob_turn(PM_K_SPEED, (int32_t)((60000u * (count - 1u) + span / 2u) / span)
+                     - PM_BASE_BPM - pu.knob[PM_K_SPEED]);
+}
+
 static void pm_ui_input(void)
 {
     static const uint8_t ENC_KNOB[3][NE] = {   /* by mode: the four KNOBs are the beat's in DRUMS, the sound's in SYNTH
@@ -970,6 +1046,58 @@ static void pm_ui_input(void)
     pu.pend_down |= fm1_input_note_edges() & ((1u << PM_NKEY) - 1u);
     now = fm1_in.notes & ((1u << PM_NKEY) - 1u);
     /* buttons: an edge each */
+    if ((pe >> panel.btn[B_GLO]) & 1u) {
+        pu.glo_at = fm1_ms;
+        pu.glo_down = 1;
+        pu.glo_used = 0;
+    }
+    if ((pe >> panel.btn[B_OCTDN]) & 1u) pm_knob_turn(PM_K_SPEED, -1);
+    if ((pe >> panel.btn[B_OCTUP]) & 1u) pm_knob_turn(PM_K_SPEED, 1);
+    if ((pe >> panel.btn[B_SEQ]) & 1u) {
+        if (pu.glo_down) {
+            pu.glo_used = 1;
+            if (pm_post(PME_SYNC, 0, 0)) pu.beat = 1;
+        } else {
+            pu.seq_at = fm1_ms;
+            pu.seq_down = 1;
+        }
+    }
+    if (pu.seq_down && fm1_ms - pu.seq_at >= 350u) {
+        pu.seq_down = 0;
+        pu.page = pu.page == JAM_SEQ ? JAM_MAIN : JAM_SEQ;
+        if (pu.page == JAM_SEQ && pu.rec && pm_post(PME_REC, 0, 0)) pu.rec = 0;
+    }
+    if (pu.seq_down && !((fm1_in.buttons >> panel.btn[B_SEQ]) & 1u)) {
+        pu.seq_down = 0;
+        if (pu.page == JAM_SEQ) pu.page = JAM_MAIN;
+        else if (pm_post(PME_SYNC, 0, 0)) pu.beat = 1;
+    }
+    if ((pe >> panel.btn[B_ARP]) & 1u)
+        pu.page = pu.page == JAM_FX ? JAM_MAIN : JAM_FX;
+    if ((pe >> panel.btn[B_SAVE]) & 1u) {
+        pu.save_at = fm1_ms;
+        pu.save_down = 1;
+        jam_refresh();
+    }
+    if (pu.save_down && !((fm1_in.buttons >> panel.btn[B_SAVE]) & 1u)) {
+        pu.save_down = 0;
+        if (pu.rec) jam_notice("STOP REC FIRST");
+        else if (pu.page == JAM_SEQ && fm1_ms - pu.save_at >= 900u) {
+            if (pm_post(PME_CLEAR, pu.mode, 0)) jam_notice("CLEARED");
+        } else if (pm_snap.undo_ok && pm_post(PME_UNDO, 0, 0)) jam_notice("SWAPPED");
+        else jam_notice("NO UNDO");
+    }
+    if ((pe >> panel.btn[B_REC]) & 1u) {
+        if (!pu.rec && pu.style != PM_ST_KEYS && pm_post(PME_STYLE, PM_ST_KEYS, 0)) pu.style = PM_ST_KEYS;
+        if (pm_post(PME_REC, !pu.rec, 0)) {
+            pu.rec = !pu.rec;
+            if (pu.rec) {
+                pu.beat = 1;
+                if (pu.page == JAM_SEQ) pu.page = JAM_MAIN;
+            }
+            jam_notice(pu.rec ? "REC  /  2 BARS" : "LOOP");
+        }
+    }
     if ((pe >> panel.btn[B_FX]) & 1u)
         if (pm_post(PME_MODE, PM_DRUMS, 0))
             pu.mode = PM_DRUMS;
@@ -977,15 +1105,17 @@ static void pm_ui_input(void)
         if (pm_post(PME_MODE, PM_SYNTH, 0))
             pu.mode = PM_SYNTH;
     if ((pe >> panel.btn[B_PLAY]) & 1u)
-        if (pm_post(PME_BEAT, !pu.beat, 0))
+        if (pm_post(PME_BEAT, !pu.beat, 0)) {
             pu.beat = !pu.beat;
+            if (!pu.beat) pu.rec = 0;
+        }
     if ((pe >> panel.btn[B_ENV]) & 1u)
         if (pm_post(PME_STYLE, PM_ST_KEYS, 0))
             pu.style = PM_ST_KEYS;
-    if ((pe >> panel.btn[B_LFO]) & 1u)
+    if (!pu.rec && ((pe >> panel.btn[B_LFO]) & 1u))
         if (pm_post(PME_STYLE, PM_ST_TUNE, 0))
             pu.style = PM_ST_TUNE;
-    if ((pe >> panel.btn[B_EDIT]) & 1u)
+    if (!pu.rec && ((pe >> panel.btn[B_EDIT]) & 1u))
         if (pm_post(PME_STYLE, PM_ST_TALK, 0))
             pu.style = PM_ST_TALK;
     if ((pe >> panel.btn[B_HOME]) & 1u)
@@ -999,6 +1129,13 @@ static void pm_ui_input(void)
      * be a note that never ends): it is tried again at the next scan */
     for (k = 0; k < PM_NKEY; k++) {
         uint32_t bit = 1u << k;
+        if (pu.page == JAM_SEQ && (pu.pend_down & bit)) {
+            unsigned step = pm_white(k);
+            if (jam_white[step] != k || pm_post(PME_GRID, pu.mode,
+                (int32_t)((step + 16u * pu.bar) * 32u + pu.track[pu.mode])))
+                pu.pend_down &= ~bit;
+            continue;
+        }
         if (pu.pend_down & bit) {
             if ((pu.keys & bit) && !pm_post(PME_KEY, k, 0))
                 continue;
@@ -1014,7 +1151,34 @@ static void pm_ui_input(void)
     }
     /* knobs: a detent a step, each within its own short range */
     d = panel_enc(EN_SELECT);
-    if (d) {
+    if (pu.glo_down) {
+        int32_t coarse = panel_enc(EN_K1);
+        if (d || coarse) {
+            pu.glo_used = 1;
+            pm_knob_turn(PM_K_SPEED, d + 5 * coarse);
+        }
+    } else if (pu.page == JAM_SEQ) {
+        pu.track[pu.mode] = (uint8_t)clamp(pu.track[pu.mode] + d, 0, pu.mode ? 26 : 15);
+        d = panel_enc(EN_K1);
+        if (d) pu.bar = (uint8_t)(d > 0);
+        d = panel_enc(EN_K2);
+        if (d && pm_post(PME_BAND, d > 0, 0)) pu.band = (uint8_t)(d > 0);
+    } else if (pu.page == JAM_FX) {
+        if (d && pm_post(PME_CHAIN, 4, d > 0)) {
+            pu.chain[4] = (uint8_t)(d > 0);
+            jam_refresh();
+        }
+        for (k = 0; k < 4; k++) {
+            d = panel_enc(EN_K1 + k);
+            if (!d) continue;
+            int v = clamp(pu.chain[k] + 4*d, 0, 127);
+            if (pm_post(PME_CHAIN, k, v)) {
+                pu.chain[k] = (uint8_t)v;
+                for (unsigned r = 2u + 2u*k; r < 4u + 2u*k; r++)
+                    pu.tempo_dirty[r] = (1u << PM_NT) - 1u;
+            }
+        }
+    } else if (d) {
         uint32_t pet = (uint32_t)((int32_t)pu.pet + d % (int32_t)PM_NPET + (int32_t)PM_NPET) % PM_NPET;   /* round and round */
         if (pm_post(PME_PET, pet, 0)) {
             pu.pet = (uint8_t)pet;
@@ -1022,8 +1186,20 @@ static void pm_ui_input(void)
             pu.name_due = (fm1_ms + PM_NAME_SETTLE_MS) | 1u;      /* its name, once the turning stops */
         }
     }
-    for (k = EN_ALGO; k < NE; k++)
+    for (k = EN_ALGO; k < NE; k++) {
+        if (pu.glo_down && k == EN_K1) continue;
+        if (!pu.glo_down && pu.page && k >= EN_K1) {
+            (void)panel_enc(k);
+            continue;
+        }
         pm_knob_turn(ENC_KNOB[pu.mode == PM_DRUMS ? PM_DRUMS : pu.style == PM_ST_TUNE ? 2 : PM_SYNTH][k], panel_enc(k));
+    }
+    /* Consume the last encoder movement before classifying a release. */
+    if (pu.glo_down && !((fm1_in.buttons >> panel.btn[B_GLO]) & 1u)) {
+        if (!pu.glo_used && fm1_ms - pu.glo_at < 220u)
+            pm_tap(pu.glo_at);
+        pu.glo_down = 0;
+    }
 }
 
 /* ------------------------------------------------------------ the frame --- */
@@ -1035,6 +1211,7 @@ static void pm_ui_init(void)
     pm_led_init();
     pm_sound_init();
     pm_out_init();
+    pu.band = pu.chain[4] = 1;
     pu.mode = PM_SYNTH;
     pu.pet = PM_CAT;
     for (i = 0; i < PM_NKNOB; i++)
@@ -1060,6 +1237,12 @@ static void pm_ui_frame(void)
     pm_snapshot();
     pm_sound_apply(pm_snap.pet, pm_snap.knob[PM_K_SOUND], pm_snap.knob[PM_K_TONE], pm_snap.knob[PM_K_WOBBLE], pm_snap.knob[PM_K_SPACE], pm_snap.knob[PM_K_LENGTH]);
     pm_leds();
+    if (pu.msg && now - pu.msg_at > 1050u) jam_notice(0);
+    if (pu.menu_rec != pu.rec || (pu.rec && pu.menu_step != pm_snap.step)) {
+        pu.menu_rec = pu.rec;
+        if (pu.page != JAM_SEQ) pu.menu_step = pm_snap.step;
+        pm_dirty(0,0,240,32);
+    }
     if (!pu.seen) {                               /* (no events for what happened before the first look) */
         pu.seen = 1;
         pu.n_note_on = pm_snap.n_note_on;
@@ -1171,7 +1354,7 @@ static void pm_ui_frame(void)
         pu.n_step = pm_snap.n_step;
         if (pu.s_beat && dot != pu.s_beatdot) {
             pu.s_beatdot = (uint8_t)dot;
-            if (!pu.gauge_on)
+            if (!pu.gauge_on || pu.gauge_id == PM_K_SPEED)
                 pm_foot_dirty();
         }
     }
@@ -1180,7 +1363,7 @@ static void pm_ui_frame(void)
     {   /* the knob's gauge comes and goes */
         uint32_t on = pu.gauge_t0 && now - pu.gauge_t0 < PM_GAUGE_MS;
         static int16_t shown;
-        int16_t show = (int16_t)(pu.gauge_id * 32 + pu.knob[pu.gauge_id]);
+        int16_t show = (int16_t)(pu.gauge_id * 256 + pu.knob[pu.gauge_id]);
         if (on != pu.gauge_on || (on && show != shown)) {
             pu.gauge_on = (uint8_t)on;
             shown = show;
@@ -1263,28 +1446,174 @@ static void pm_ui_frame(void)
     }
 }
 
+/* Keep the alternate screen independent of animation damage. Only changed digits
+ * and beat lights need SPI traffic while the player holds the modifier. */
+static void pm_tempo_digit(int x, int y, int v, uint16_t ink, uint16_t bg)
+{
+    static const uint8_t masks[10] = {63, 6, 91, 79, 102, 109, 125, 7, 127, 111};
+    static const uint8_t seg[7][4] = {
+        {5,0,34,8},{36,6,8,29},{36,40,8,29},{5,67,34,8},
+        {0,40,8,29},{0,6,8,29},{5,33,34,8}
+    };
+    for (int i = 0; i < 7; i++)
+        if (masks[v] & (1 << i))
+            cv_rrect(x + seg[i][0], y + seg[i][1], seg[i][2], seg[i][3], 3, ink, bg);
+}
+
+static void pm_tempo_paint(int x0, int y0, int w)
+{
+    const uint16_t bg = PM_RGB(28, 17, 52), mint = PM_RGB(116, 250, 204);
+    const uint16_t line = PM_RGB(84, 63, 121);
+    int bpm = pu.view_bpm, x = (bpm >= 100 ? 44 : 71) - x0;
+    cv_begin((uint32_t)w, PM_TILE, bg);
+    if (y0 < 32)
+        cv_text_c(120-x0, 7-y0, &AF_M, "TEMPO  /  BPM", mint, bg);
+    if (y0 >= 32 && y0 < 112) {
+        if (bpm >= 100) {
+            pm_tempo_digit(x, 34-y0, bpm/100, PM_C_CREAM, bg);
+            x += 54;
+        }
+        pm_tempo_digit(x, 34-y0, bpm/10%10, PM_C_CREAM, bg);
+        pm_tempo_digit(x+54, 34-y0, bpm%10, PM_C_CREAM, bg);
+    }
+    if (y0 == 112)
+        for (int i = 0; i < 4; i++)
+            cv_rrect(45 + i*39 - x0, 119-y0, 33, 6, 3, pu.view_dot == i ? mint : line, bg);
+    if (y0 >= 128) {
+        cv_text_on(19-x0, 138-y0, &AF_M, "SELECT", PM_C_CREAM, bg);
+        cv_text_r(221-x0, 138-y0, &AF_M, "+/- 1 BPM", mint, bg);
+        cv_rect(19-x0, 164-y0, 202, 1, line);
+        cv_text_on(19-x0, 172-y0, &AF_M, "KNOB 1", PM_C_CREAM, bg);
+        cv_text_r(221-x0, 172-y0, &AF_M, "+/- 5 BPM", mint, bg);
+        cv_rrect(18-x0, 202-y0, 204, 29, 8, mint, bg);
+        cv_text_c(120-x0, 207-y0, &AF_M, "TAP GLO FOR TEMPO", bg, mint);
+    }
+}
+
+static void jam_menu(int x, int y, int w, unsigned page)
+{
+    static const char *const drum[27] = {
+        "KICK","CHH","SNARE","TOM L","RIM","TOM H","CONGA","SHAKER","BELL",
+        "KICK 2","CHH","SNARE 2","TOM L+","CLAVE","TOM H+","CONGA+","OHH","BELL+",
+        "KICK","CHH","CLAP","TOM L++","RIM","TOM H++","CONGA++","SHAKER","RIDE"};
+    static const char *const notes[16] = {"C3","D3","E3","G3","A3","C4","D4","E4","G4","A4","C5","D5","E5","G5","A5","C6"};
+    static const char *const fxname[4] = {"1   DRIVE","2   CHORUS","3   DELAY","4   ROOM"};
+    const uint16_t bg = PM_RGB(28,17,52), mint = PM_RGB(116,250,204), line = PM_RGB(81,63,119);
+    const uint16_t coral = PM_RGB(255,133,141), gold = PM_RGB(255,202,91);
+    cv_begin((uint32_t)w, PM_TILE, bg);
+    if (page == JAM_FX) {
+        cv_text_on(12-x,6-y,&AF_M,"FX CHAIN",mint,bg);
+        cv_text_r(228-x,6-y,&AF_M,pu.chain[4] ? "ON" : "BYPASS",pu.chain[4] ? mint : coral,bg);
+        if (y >= 32 && y < 160) {
+            int k = (y-32)/32, top = 32+k*32-y, val = pu.chain[k];
+            char num[] = "000";
+            num[0] = (char)('0'+val/100);
+            num[1] = (char)('0'+val/10%10);
+            num[2] = (char)('0'+val%10);
+            cv_text_on(12-x,top+6,&AF_M,fxname[k],PM_C_CREAM,bg);
+            cv_rect(111-x,top+12,78,7,line);
+            if (val) cv_rect(111-x,top+12,(val*78+126)/127,7,pu.chain[4]?mint:coral);
+            cv_text_r(229-x,top+6,&AF_M,num,gold,bg);
+        }
+        cv_text_c(120-x,166-y,&AF_S,"SELECT   OFF / ON",mint,bg);
+        cv_text_c(120-x,187-y,&AF_S,"DELAY   1/8   /   GLO TEMPO",PM_C_CREAM,bg);
+        cv_text_c(120-x,211-y,&AF_M,pu.msg ? pu.msg : pu.rec ? "REC   /   ARP EXIT" : "ARP   EXIT",pu.rec ? coral : gold,bg);
+        return;
+    }
+    unsigned m = pu.menu_mode, lane = pu.menu_lane;
+    char name[] = "SELECT  01";
+    name[8] = (char)('0'+(lane+1)/10);
+    name[9] = (char)('0'+(lane+1)%10);
+    cv_text_on(12-x,5-y,&AF_M,m ? "DRUMS" : "SYNTH",mint,bg);
+    cv_text_r(228-x,5-y,&AF_M,pu.menu_bar ? "BAR 2 / 2" : "BAR 1 / 2",gold,bg);
+    cv_text_on(12-x,31-y,&AF_M,name,PM_C_CREAM,bg);
+    cv_text_r(228-x,31-y,&AF_M,m ? drum[lane] : notes[lane],mint,bg);
+    if (y >= 48 && y < 128) {
+        for (int k = 0; k < 16; k++) {
+            int xx = 9+28*(k%8)-x, yy = 56+33*(k/8)-y;
+            char step[] = "00";
+            step[0] = (char)('0'+(k+1)/10);
+            step[1] = (char)('0'+(k+1)%10);
+            int hit = (pu.menu_mask >> k)&1;
+            uint16_t fill = hit ? mint : (pu.menu_full >> k)&1 ? coral : line;
+            cv_rrect(xx,yy,25,25,5,fill,bg);
+            cv_text_c(xx+12,yy+5,&AF_S,step,fill==line?PM_C_CREAM:bg,fill);
+            if (pu.menu_beat && pu.menu_step == pu.menu_bar*16+k)
+                cv_rect(xx,yy+26,25,3,gold);
+        }
+    }
+    cv_text_c(120-x,124-y,&AF_S,"WHITE KEYS   TOGGLE STEPS",mint,bg);
+    cv_text_c(120-x,145-y,&AF_S,pu.menu_band ? "K1  BAR     K2  BAND ON" : "K1  BAR     K2  BAND OFF",PM_C_CREAM,bg);
+    cv_text_c(120-x,166-y,&AF_S,"SAVE   UNDO / REDO",PM_C_CREAM,bg);
+    cv_text_c(120-x,187-y,&AF_S,pu.save_down ? "RELEASE AFTER 1s TO CLEAR" : "HOLD SAVE   CLEAR TRACK",coral,bg);
+    cv_text_c(120-x,211-y,&AF_M,pu.msg ? pu.msg : "SEQ   EXIT",gold,bg);
+}
+
 /* the changed tiles, a row's run at a time, at most PM_TILE_BUDGET a frame; the scan starts after the row the last
  * frame ended in. The keys are scanned between the runs (a blit holds the main loop for up to ~5 ms) */
 static void pm_ui_draw(void)
 {
     uint32_t n = 0, r, now = fm1_ms;
+    uint8_t view = pu.glo_down && (pu.glo_used || now - pu.glo_at >= 220u) ? JAM_TEMPO : pu.page;
+    uint16_t *dirty = view ? pu.tempo_dirty : pu.dirty;
+    if (view != pu.tempo_view) {
+        pu.tempo_view = view;
+        pu.next_row = 0;
+        if (view) {
+            for (r = 0; r < PM_NT; r++) dirty[r] = (1u << PM_NT) - 1u;
+        } else pm_dirty_all();
+    }
+    if (view == JAM_SEQ) {
+        uint16_t mask = 0, full = 0;
+        for (unsigned i = 0; i < 16; i++) {
+            unsigned cell = pm_snap.grid[pu.mode][16u*pu.bar+i];
+            if ((cell >> pu.track[pu.mode]) & 1u) mask |= (uint16_t)(1u << i);
+            if (pm_count(cell) == 4) full |= (uint16_t)(1u << i);
+        }
+        if (pu.menu_bar != pu.bar || pu.menu_lane != pu.track[pu.mode] ||
+            pu.menu_mode != pu.mode || pu.menu_band != pu.band) jam_refresh();
+        if (pu.menu_step != pm_snap.step || pu.menu_beat != pm_snap.beat ||
+            pu.menu_mask != mask || pu.menu_full != full)
+            for (r=3; r<=7; r++) dirty[r] = (1u << PM_NT)-1u;
+        pu.menu_bar = pu.bar;
+        pu.menu_lane = pu.track[pu.mode];
+        pu.menu_mode = pu.mode;
+        pu.menu_band = pu.band;
+        pu.menu_step = pm_snap.step;
+        pu.menu_beat = pm_snap.beat;
+        pu.menu_mask = mask;
+        pu.menu_full = full;
+    } else if (view == JAM_TEMPO) {
+        uint8_t bpm = (uint8_t)(PM_BASE_BPM + pu.knob[PM_K_SPEED]);
+        uint8_t dot = pm_snap.beat ? (uint8_t)(pm_snap.step / 4u % 4u) : 4u;
+        if (bpm != pu.view_bpm) {
+            pu.view_bpm = bpm;
+            for (r = 2; r <= 6; r++) dirty[r] |= 0x1ffcu;
+        }
+        if (dot != pu.view_dot) {
+            pu.view_dot = dot;
+            dirty[7] |= 0x1ffcu;
+        }
+    }
     pu.frames++;
     for (r = 0; r < PM_NT && n < PM_TILE_BUDGET; r++) {
         uint32_t ty = (pu.next_row + r) % PM_NT, tx = 0;
-        while (pu.dirty[ty] && n < PM_TILE_BUDGET) {
+        while (dirty[ty] && n < PM_TILE_BUDGET) {
             uint32_t len = 0;
-            while (!((pu.dirty[ty] >> tx) & 1u))
+            while (!((dirty[ty] >> tx) & 1u))
                 tx++;
-            while (tx + len < PM_NT && ((pu.dirty[ty] >> (tx + len)) & 1u) && n + len < PM_TILE_BUDGET)
+            while (tx + len < PM_NT && ((dirty[ty] >> (tx + len)) & 1u) && n + len < PM_TILE_BUDGET)
                 len++;
-            pu.dirty[ty] &= (uint16_t)~(((1u << len) - 1u) << tx);
-            pm_scene_paint((int32_t)tx * PM_TILE, (int32_t)ty * PM_TILE, (int32_t)len * PM_TILE, PM_TILE, now);
+            dirty[ty] &= (uint16_t)~(((1u << len) - 1u) << tx);
+            if (view >= JAM_SEQ) jam_menu((int)tx * PM_TILE, (int)ty * PM_TILE, (int)len * PM_TILE, view);
+            else if (view) pm_tempo_paint((int)tx * PM_TILE, (int)ty * PM_TILE, (int)len * PM_TILE);
+            else pm_scene_paint((int32_t)tx * PM_TILE, (int32_t)ty * PM_TILE, (int32_t)len * PM_TILE, PM_TILE, now);
             cv_blit(tx * PM_TILE, ty * PM_TILE);
             n += len;
             tx += len;
             pm_ui_input();
         }
-        if (pu.dirty[ty])
+        if (dirty[ty])
             break;                                /* out of budget inside this row: it goes on next frame */
     }
     pu.next_row = (uint8_t)((pu.next_row + r) % PM_NT);

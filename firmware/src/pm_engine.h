@@ -32,6 +32,7 @@
 #include <stdint.h>
 
 #define PM_NKEY 27u
+#define PM_BASE_BPM 104
 #define PM_FS 44100u
 #define PM_NSTEP 32u             /* the pattern: two bars of sixteenths */
 #define PM_MAX_HELD 5u           /* synth notes sounding from held keys (+ the bloom's bass and two phrase notes: 8) */
@@ -80,6 +81,9 @@ typedef struct {
 typedef struct {
     const pm_out_t *out;
     void *ud;
+    /* Audio-thread owned, two bars. One undo buffer holds the previous take. */
+    uint32_t grid[2][PM_NSTEP], undo[2][PM_NSTEP], skip[2];
+    uint8_t recording, no_band, undo_ok, playing[4], nplaying;
     /* what the player set */
     uint8_t mode, pet, beat, style;
     int8_t knob[PM_NKNOB];
@@ -111,7 +115,7 @@ typedef struct {
     /* the tune (TUNE style) */
     uint8_t tune_i, tune_pos;    /* which of the pet's tunes, where in it */
     uint8_t song_note;           /* the tune note sounding, 0 = none */
-    uint32_t song_left;          /* samples until it ends */
+    uint32_t song_left;          /* samples x BPM until it ends */
     uint8_t song_root;           /* the chord root under the last tune note (the song's bass follows it) */
     uint32_t t_samples;          /* samples since power-on (wraps) */
     /* the clock */
@@ -128,6 +132,11 @@ typedef struct {
 void pm_init(pm_t *pm, const pm_out_t *out, void *ud);
 void pm_key(pm_t *pm, uint32_t key, int down);        /* key 0 (F3) .. 26 (G5) */
 void pm_set_mode(pm_t *pm, uint32_t mode);            /* the old mode's notes and repeats end; held keys wait for a new press */
+void jam_record(pm_t *pm, int on);
+void jam_change(pm_t *pm, unsigned mode, unsigned step, unsigned lane);
+void jam_clear(pm_t *pm, unsigned mode);
+void jam_undo(pm_t *pm);
+void jam_band(pm_t *pm, int enabled);
 void pm_set_beat(pm_t *pm, int on);                   /* on: the pattern from its first step, now */
 void pm_set_pet(pm_t *pm, uint32_t pet);              /* (the sounds are the caller's; mode, beat, clock and WORLD stay; SOUND
                                                        * goes to the pet's own) */
