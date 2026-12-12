@@ -2,7 +2,7 @@
 
 A firmware for the **M-VAVE FM-1** for a small child: press any key and something nice happens. Six-operator FM
 notes on a pentatonic scale, synthesised drums, a backing beat, four animal friends (Monkey, Cat, Dog, Llama) on a
-screen that moves with the music. No menus, nothing to save, nothing to break.
+screen that moves with the music. Press a key to play immediately. Loop recordings stay in memory until power-off.
 
 > **Status: a first public beta.** It has been installed and runs on the owner's FM-1 (2026-10-09); most of what is
 > checked was checked on the emulator. Before installing, read
@@ -10,6 +10,11 @@ screen that moves with the music. No menus, nothing to save, nothing to break.
 > Installing firmware is at your own risk. Update mode is OCT- + OCT+ + HOME held 5 s.
 
 ![screens](docs/img/pm_screens.png)
+
+## Play with another FM-1
+
+Tap **GLO** to match a beat or hold it and turn **SELECT** for 1 BPM steps. Press **REC** to loop two bars,
+hold **SEQ** to edit the pattern, or press **ARP** for effects. See the [Jam controls and screenshots](docs/JAM.md).
 
 ## Try it in the browser
 
