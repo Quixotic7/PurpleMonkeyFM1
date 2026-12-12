@@ -1598,13 +1598,21 @@ static void pm_ui_draw(void)
     pu.frames++;
     for (r = 0; r < PM_NT && n < PM_TILE_BUDGET; r++) {
         uint32_t ty = (pu.next_row + r) % PM_NT, tx = 0;
-        while (dirty[ty] && n < PM_TILE_BUDGET) {
+        /* Input between LCD strips can mark an already painted column dirty
+         * again. Scan only this row's original work. Newly requested tiles
+         * stay in the live mask for the next pass. */
+        uint32_t pending = dirty[ty] & ((1u << PM_NT) - 1u);
+        while (pending && n < PM_TILE_BUDGET) {
             uint32_t len = 0;
-            while (!((dirty[ty] >> tx) & 1u))
+            while (tx < PM_NT && !((pending >> tx) & 1u))
                 tx++;
-            while (tx + len < PM_NT && ((dirty[ty] >> (tx + len)) & 1u) && n + len < PM_TILE_BUDGET)
+            if (tx == PM_NT)
+                break;
+            while (tx + len < PM_NT && ((pending >> (tx + len)) & 1u) && n + len < PM_TILE_BUDGET)
                 len++;
-            dirty[ty] &= (uint16_t)~(((1u << len) - 1u) << tx);
+            uint32_t run = ((1u << len) - 1u) << tx;
+            pending &= ~run;
+            dirty[ty] &= (uint16_t)~run;
             if (view >= JAM_SEQ) jam_menu((int)tx * PM_TILE, (int)ty * PM_TILE, (int)len * PM_TILE, view);
             else if (view) pm_tempo_paint((int)tx * PM_TILE, (int)ty * PM_TILE, (int)len * PM_TILE);
             else pm_scene_paint((int32_t)tx * PM_TILE, (int32_t)ty * PM_TILE, (int32_t)len * PM_TILE, PM_TILE, now);
@@ -1613,7 +1621,7 @@ static void pm_ui_draw(void)
             tx += len;
             pm_ui_input();
         }
-        if (dirty[ty])
+        if (pending)
             break;                                /* out of budget inside this row: it goes on next frame */
     }
     pu.next_row = (uint8_t)((pu.next_row + r) % PM_NT);

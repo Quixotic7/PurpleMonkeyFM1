@@ -48,6 +48,21 @@ int main(void) {
     fm1_ms+=1600; frame(); shot("build/host/seq.rgb565");
     btn(B_SEQ,50); assert(!pu.page);
     btn(B_ARP,50); assert(pu.page==JAM_FX);
+    /* A second encoder event arrives during the LCD transfer. pm_ui_input()
+     * runs between strips and invalidates the row that just finished. */
+    for (unsigned k=0; k<4; k++) {
+        unsigned row=2+2*k;
+        unsigned full=(1u<<PM_NT)-1u;
+        memset(pu.tempo_dirty,0,sizeof pu.tempo_dirty);
+        pu.next_row=row;
+        pu.tempo_dirty[row]=full;
+        host_enc[panel.enc[EN_K1+k]]=1;
+        pm_ui_draw();
+        assert(pu.chain[k]==4 && pu.tempo_dirty[row]==full);
+        frame();
+        assert(!pu.tempo_dirty[row]);
+        knob(EN_K1+k,-1);
+    }
     for(int k=0;k<4;k++) knob(EN_K1+k,6+3*k);
     shot("build/host/fx.rgb565");
     host_pressed=fm1_in.buttons=1u<<panel.btn[B_GLO]; frame();
@@ -93,5 +108,5 @@ int main(void) {
     puts("PASS record, overdub buffer, undo/redo, pages, gate release, effects and audio playback");
 }
 """
-subprocess.run(['cc','-w','-O1','-ffunction-sections','-Wl,--gc-sections','-Ibuild/gen','-Ifirmware/src','-Itools/emu','-x','c','-','-o',p/'jam_live','-lm','-pthread'],input=code,text=True,check=True)
-subprocess.run([p/'jam_live'],check=True)
+subprocess.run(['cc','-w','-O1','-fsanitize=shift-exponent','-fno-sanitize-recover=all','-ffunction-sections','-Wl,--gc-sections','-Ibuild/gen','-Ifirmware/src','-Itools/emu','-x','c','-','-o',p/'jam_live','-lm','-pthread'],input=code,text=True,check=True)
+subprocess.run([p/'jam_live'],check=True,timeout=20)
