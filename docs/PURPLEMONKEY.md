@@ -15,7 +15,7 @@ been installed on a unit; no unit with the newer chip has been available.
 
 | Control (printed name) | PurpleMonkey | |
 | --- | --- | --- |
-| the 27 keys | play: notes in SYNTH, drum sounds in DRUMS | the only things that play |
+| the 27 keys | play: notes in SYNTH, drum sounds in DRUMS | in SEQ the white keys toggle steps |
 | FX | DRUMS | lit in DRUMS, a glow otherwise |
 | SEL | SYNTH | lit in SYNTH, a glow otherwise |
 | PLAY | BEAT: the backing pattern on / off | orange LED lit while it plays, the green one on each beat |
@@ -25,18 +25,23 @@ been installed on a unit; no unit with the newer chip has been available.
 | LFO | TUNE | any key plays the next note of a nursery tune; lit when so. Pressed again: the next of the three tunes the pet has in this world |
 | PRESETS | SOUND | the synth's sound: a bank of 16, four a pet (the pet's own first), round and round; its name shows; HOME and a pet change go to the pet's own |
 | ALGORITHM | WORLD | the environment: night, sea, balloons, space, meadow, snow, round and round; neither HOME nor a pet change touches it |
-| KNOB 1 | SPEED in DRUMS and TUNE, TONE in SYNTH keys | 72 .. 136 BPM, 104 at HOME; the sound's own morph (soft .. bright, dry .. wide ..), 17 steps |
+| KNOB 1 | SPEED in DRUMS and TUNE, TONE in SYNTH keys | 40 .. 220 BPM, 104 at HOME; the sound's own morph (soft .. bright, dry .. wide ..), 17 steps |
 | KNOB 2 | BUSY in DRUMS, WOBBLE in SYNTH | 7 levels of the pattern; vibrato, none .. a lot |
 | KNOB 3 | BOUNCE in DRUMS, SPACE in SYNTH | straight .. a 2 : 1 shuffle; dry .. reverb and delay |
 | KNOB 4 | SQUISH in DRUMS, LENGTH in SYNTH | the drums: woody and short .. round and rubbery; the notes' decay and release |
 | MASTER | volume | |
 | EDIT | TALK | a key says its letter (A .. Z, the 27th "yay") in a synthesized voice and shows it big; lit when so |
-| GLO SAVE ARP SEQ REC OCT- OCT+ | nothing | dark |
+| GLO | tap tempo or hold for the tempo screen | SELECT adjusts 1 BPM, KNOB 1 adjusts 5 BPM |
+| OCT- / OCT+ | tempo down / up | 1 BPM |
+| REC | start or finish an overdub | two bars in RAM |
+| SEQ | hold to open the step editor, tap to exit | tap outside the editor or press with GLO to restart playback |
+| SAVE | undo or redo | hold in SEQ and release to clear the selected track |
+| ARP | toggle the effects page | SELECT bypasses or enables the chain |
 | OCT- + OCT+ + HOME held 5 s | the platform's update mode | three buttons, not upstream's two; a countdown shows from 2 s, letting go cancels |
 | a MIDI keyboard on USB or the TRS jack | plays the pet's synth voice chromatically; channel 10 plays its kit (GM map) | changes nothing else; CC 120 / 123 let go |
 | USB audio to a computer | records the master (channels 1-2) and the synth alone (3-4) | upstream's recording device, still named "ChoralRoot In" |
 
-It powers on as the Cat in SYNTH with the beat stopped. There is no menu, nothing to save, nothing to erase.
+It powers on as the Cat in SYNTH with the beat stopped. See [Jam controls](JAM.md) for recording, sequencing, tempo and effects. No loops or settings persist across boots.
 
 **SYNTH.** The white keys climb C major pentatonic from C3 to C6 (16 notes, three octaves); a black key plays the
 note of the white key on its left. A press is a note at once, and the pet sings it back: a bar later, softly, on

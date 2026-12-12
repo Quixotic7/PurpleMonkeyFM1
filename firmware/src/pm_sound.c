@@ -54,6 +54,9 @@ static void pm_sound_apply(uint32_t pet, int32_t preset, int32_t tone, int32_t w
     const int8_t *w;
     int32_t len, morph = tone;
     preset = clamp(preset, 0, (int32_t)PM_NPRESET - 1);
+    if (pms.valid && pms.pet == pet && pms.preset == preset && pms.tone == tone &&
+        pms.wobble == wobble && pms.space == space && pms.length == length)
+        return;
     w = PM_MORPH[preset];
     len = clamp(tone * w[PMM_LEN] + length, -16, 16);
     if (!pms.valid || pms.preset != preset) {

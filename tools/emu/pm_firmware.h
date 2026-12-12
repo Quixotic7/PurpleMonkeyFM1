@@ -17,6 +17,7 @@
 #define FELUCCA_DRUM 0                                /* (the drums are pm_drum_synth.c's, not the DRUM engine) */
 #define FELUCCA_SLICER 0
 #define FM6_POLY 8                                    /* as purplemonkey.c: FM6 capped at 8 voices */
+#define PM_JAM_CHAIN 1
 #define mix_block fx_mix_block                        /* fx.c's mix; audio.c gets PurpleMonkey's below */
 #include "../../tests/hostsim.c"
 #undef mix_block

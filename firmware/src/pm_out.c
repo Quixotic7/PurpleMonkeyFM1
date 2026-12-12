@@ -98,10 +98,11 @@ static void pmd_mix(int32_t *ml, int32_t *mr, int32_t *rev, uint32_t n)
 {
     uint32_t k, i;
     int32_t pk = pmd.peak;
-    for (i = 0; i < n && pmd.tail; i++) {        /* declick, ~0.4 ms */
+    for (i = 0; i < n && pmd.tail; i++) {        /* declick, ~1.1 ms */
         ml[i] += pmd.tail;
         mr[i] += pmd.tail;
-        pmd.tail -= pmd.tail / 16 + (pmd.tail > 0 ? 1 : -1);
+        rev[i] += mulq15(pmd.tail, PM_DRUM_SEND);
+        pmd.tail -= pmd.tail / 48 + (pmd.tail > 0 ? 1 : -1);
     }
     for (k = 0; k < PM_NDRUM; k++) {
         if (!pmd.on[k])
@@ -216,7 +217,7 @@ static void pm_midi_in(void)
 
 /* the UI's events (main loop -> ISR). A full ring loses the event: a lost key-up would be a stuck note, so the UI
  * retries key events until they fit (pm_ui.c) */
-enum { PME_KEY, PME_MODE, PME_BEAT, PME_PET, PME_KNOB, PME_HOME, PME_PANIC, PME_STYLE, PME_SAY };
+enum { PME_KEY, PME_MODE, PME_BEAT, PME_PET, PME_KNOB, PME_HOME, PME_PANIC, PME_STYLE, PME_SAY, PME_SYNC, PME_REC, PME_GRID, PME_UNDO, PME_CLEAR, PME_BAND, PME_CHAIN };
 typedef struct { uint8_t op, a; int16_t v; } pm_ev_t;
 #define PM_EVQ 64u                               /* a power of two */
 static pm_ev_t pm_evq[PM_EVQ];
@@ -242,6 +243,19 @@ static void pm_apply(const pm_ev_t *e)
     switch (e->op) {
     case PME_KEY: pm_key(&pm, e->a, e->v != 0); break;
     case PME_MODE: pm_set_mode(&pm, e->a); break;
+    case PME_REC: jam_record(&pm, e->a); break;
+    case PME_GRID: jam_change(&pm, e->a, (unsigned)e->v / 32u, (unsigned)e->v % 32u); break;
+    case PME_UNDO: jam_undo(&pm); break;
+    case PME_CLEAR: jam_clear(&pm, e->a); break;
+    case PME_BAND: jam_band(&pm, e->a); break;
+    case PME_CHAIN: if (e->a < 5) jam_target[e->a] = (uint8_t)e->v; break;
+    case PME_SYNC: {
+        uint8_t rec = pm.recording;
+        pm_set_beat(&pm, 0);
+        pm_set_beat(&pm, 1);
+        pm.recording = rec;
+        break;
+    }
     case PME_BEAT: pm_set_beat(&pm, e->a); break;
     case PME_PET: pm_set_pet(&pm, e->a); break;
     case PME_KNOB: pm_set_knob(&pm, e->a, e->v); break;
@@ -311,6 +325,7 @@ static void pm_audio_block(uint32_t n)
         pm_apply(&pm_evq[pm_evq_r % PM_EVQ]);
         pm_evq_r++;
     }
+    song.g[G_BPM] = (int16_t)pm_bpm(&pm);
     pm_midi_in();
     pm_samples += n;
     pm_tick(&pm, n);
@@ -319,6 +334,8 @@ static void pm_audio_block(uint32_t n)
 /* ------------------------------------------------------- what the UI reads --- */
 typedef struct {
     uint8_t mode, pet, beat, step, style, tune_i;
+    uint8_t recording, no_band, undo_ok;
+    uint32_t grid[2][PM_NSTEP];
     uint16_t bar_q16;                            /* where the clock is in the four beats (a bar) it is in, / 65536 */
     int8_t knob[PM_NKNOB];
     uint32_t held, voiced;                       /* the keys the engine holds, and those whose note sounds */
@@ -332,15 +349,20 @@ static pm_snap_t pm_snap;
 
 static void pm_snapshot(void)
 {
-    uint32_t i;
+    uint32_t i, pos, duration;
     fm1_irq_off();
+    pm_snap.recording = pm.recording;
+    pm_snap.no_band = pm.no_band;
+    pm_snap.undo_ok = pm.undo_ok;
+    memcpy(pm_snap.grid, pm.grid, sizeof pm.grid);
     pm_snap.mode = pm.mode;
     pm_snap.pet = pm.pet;
     pm_snap.beat = pm.beat;
     pm_snap.step = pm.step;
     pm_snap.style = pm.style;
     pm_snap.tune_i = pm.tune_i;
-    pm_snap.bar_q16 = (uint16_t)(((pm.step % 16u) * 256u + pm.pos / (pm_step_len(&pm, pm.step) / 256u + 1u)) * 16u);
+    pos = pm.pos;
+    duration = pm_step_len(&pm, pm.step);
     memcpy(pm_snap.knob, pm.knob, sizeof pm_snap.knob);
     pm_snap.held = pm.held;
     pm_snap.voiced = pm.voiced;
@@ -362,4 +384,6 @@ static void pm_snapshot(void)
     pm_snap.drum_peak = pmd.peak;
     pmd.peak = 0;
     fm1_irq_on();
+    /* Divide only after re-enabling the audio interrupt. */
+    pm_snap.bar_q16 = (uint16_t)(((pm_snap.step % 16u) * 256u + pos / (duration / 256u + 1u)) * 16u);
 }
